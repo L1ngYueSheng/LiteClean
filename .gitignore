@@ -1,0 +1,11 @@
+# Runtime configuration & build outputs
+LiteClean.ini
+LiteClean.exe
+dist/
+bin/
+obj/
+*.zip
+*.pdb
+*.log
+*.user
+*.suo
