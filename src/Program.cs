@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -28,10 +30,21 @@ namespace LiteClean
             }
 
             bool startMinimized = HasArg(args, "--tray");
-            bool createdNew;
-            using (Mutex instanceMutex = new Mutex(true, MutexName, out createdNew))
+            bool waitForMutex = HasArg(args, "--elevated-wait");
+
+            Mutex instanceMutex = null;
+            bool hasMutex = false;
+            try
             {
-                if (!createdNew)
+                try
+                {
+                    MutexSecurity mSec = new MutexSecurity();
+                    SecurityIdentifier userSid = WindowsIdentity.GetCurrent().User;
+                    mSec.AddAccessRule(new MutexAccessRule(userSid, MutexRights.FullControl, AccessControlType.Allow));
+                    bool createdNew;
+                    instanceMutex = new Mutex(false, MutexName, out createdNew, mSec);
+                }
+                catch (UnauthorizedAccessException)
                 {
                     if (!startMinimized)
                     {
@@ -40,10 +53,54 @@ namespace LiteClean
                     return;
                 }
 
-                using (EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName))
+                try
+                {
+                    hasMutex = instanceMutex.WaitOne(waitForMutex ? 10000 : 0, false);
+                }
+                catch (AbandonedMutexException)
+                {
+                    hasMutex = true;
+                }
+
+                if (!hasMutex)
+                {
+                    if (!startMinimized)
+                    {
+                        SignalExistingInstance();
+                    }
+                    return;
+                }
+
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e)
+                {
+                    MessageBox.Show(
+                        "操作遇到意外异常：\n" + e.Exception.GetType().Name + ": " + e.Exception.Message,
+                        "LiteClean 提示",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning
+                    );
+                };
+
+                EventWaitHandleSecurity eSec = new EventWaitHandleSecurity();
+                SecurityIdentifier evtUserSid = WindowsIdentity.GetCurrent().User;
+                eSec.AddAccessRule(new EventWaitHandleAccessRule(evtUserSid, EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize, AccessControlType.Allow));
+                bool evtCreated;
+                using (EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName, out evtCreated, eSec))
                 using (TrayAppContext ctx = new TrayAppContext(startMinimized, showEvent))
                 {
                     Application.Run(ctx);
+                }
+            }
+            finally
+            {
+                if (hasMutex && instanceMutex != null)
+                {
+                    try { instanceMutex.ReleaseMutex(); } catch { }
+                }
+                if (instanceMutex != null)
+                {
+                    instanceMutex.Dispose();
                 }
             }
         }
@@ -304,14 +361,36 @@ namespace LiteClean
         private DateTime _lastAutoMemOptUtc;
         private int _backgroundCleanRunning;
         private int _backgroundMemRunning;
+        private bool _isExiting;
+        private bool _disposed;
 
         public DateTime NextAutoCleanUtc { get; private set; }
+
+        public bool TryBeginClean()
+        {
+            return Interlocked.CompareExchange(ref _backgroundCleanRunning, 1, 0) == 0;
+        }
+
+        public void EndClean()
+        {
+            Interlocked.Exchange(ref _backgroundCleanRunning, 0);
+        }
+
+        public bool TryBeginMemOptimize()
+        {
+            return Interlocked.CompareExchange(ref _backgroundMemRunning, 1, 0) == 0;
+        }
+
+        public void EndMemOptimize()
+        {
+            Interlocked.Exchange(ref _backgroundMemRunning, 0);
+        }
 
         public TrayAppContext(bool startMinimized, EventWaitHandle wakeEvent)
         {
             _uiSync = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             _config = ConfigStore.Load();
-            _trayIcon = IconFactory.CreateAppIcon(16);
+            _trayIcon = IconFactory.GetTrayIcon();
 
             _trayMenu = new ContextMenuStrip();
             ToolStripMenuItem miOpen = new ToolStripMenuItem("打开主界面");
@@ -368,7 +447,8 @@ namespace LiteClean
             _miElevate.Visible = !ConfigStore.IsAdministrator();
             _miElevate.Click += delegate
             {
-                if (ConfigStore.RestartAsAdministrator("--tray"))
+                string args = (_mainForm != null && !_mainForm.IsDisposed) ? string.Empty : "--tray";
+                if (ConfigStore.RestartAsAdministrator(args))
                 {
                     ExitApplication();
                 }
@@ -439,6 +519,10 @@ namespace LiteClean
 
         public void ShowMainWindow()
         {
+            if (_disposed || _isExiting)
+            {
+                return;
+            }
             if (_mainForm == null || _mainForm.IsDisposed)
             {
                 _mainForm = new MainForm(this, _config);
@@ -463,12 +547,18 @@ namespace LiteClean
                 _mainForm.Dispose();
                 _mainForm = null;
             }
-            // Aggressively release UI allocations when returning to tray
-            TrimMemory();
+            if (!_disposed && !_isExiting)
+            {
+                TrimMemory();
+            }
         }
 
         public void ShowMemoryOptimizer()
         {
+            if (_disposed || _isExiting)
+            {
+                return;
+            }
             if (_memForm == null || _memForm.IsDisposed)
             {
                 _memForm = new MemoryOptimizerForm(this, _config);
@@ -493,7 +583,10 @@ namespace LiteClean
                 _memForm.Dispose();
                 _memForm = null;
             }
-            TrimMemory();
+            if (!_disposed && !_isExiting)
+            {
+                TrimMemory();
+            }
         }
 
         public void UpdateTrayMenuPublic()
@@ -554,7 +647,7 @@ namespace LiteClean
 
         private void RunTrayMemoryOptimizeAsync(string triggerLabel)
         {
-            if (Interlocked.CompareExchange(ref _backgroundMemRunning, 1, 0) != 0)
+            if (!TryBeginMemOptimize())
             {
                 if (triggerLabel == "托盘")
                 {
@@ -578,7 +671,7 @@ namespace LiteClean
                     ConfigStore.AppendHistory(_config, hist);
                     ConfigStore.Save(_config);
 
-                    if (_config.ShowTrayNotifications)
+                    if (_config.ShowTrayNotifications && !_disposed && !_isExiting)
                     {
                         string msg = string.Format(
                             "物理内存 {0}% → {1}%，释放 {2}，已优化 {3} 个进程。",
@@ -590,10 +683,17 @@ namespace LiteClean
                         _uiSync.Post(delegate { ShowBalloon("LiteClean 内存优化", msg); }, null);
                     }
                 }
+                catch
+                {
+                    // Prevent unhandled ThreadPool exception from crashing tray host
+                }
                 finally
                 {
-                    Interlocked.Exchange(ref _backgroundMemRunning, 0);
-                    TrimMemory();
+                    EndMemOptimize();
+                    if (!_disposed && !_isExiting)
+                    {
+                        TrimMemory();
+                    }
                 }
             });
         }
@@ -614,7 +714,7 @@ namespace LiteClean
 
         private void RunAutoCleanInBackground()
         {
-            if (Interlocked.CompareExchange(ref _backgroundCleanRunning, 1, 0) != 0)
+            if (!TryBeginClean())
             {
                 return;
             }
@@ -623,7 +723,24 @@ namespace LiteClean
             {
                 try
                 {
-                    List<CacheRule> all = RuleRegistry.BuildAllRules(_config);
+                    List<CacheRule> all;
+                    List<string> exclusions;
+                    bool includeRecycle;
+                    bool useRecycleBin;
+                    int skipMins;
+                    int thresholdMb;
+                    bool notify;
+                    lock (ConfigStore.SyncLock)
+                    {
+                        all = RuleRegistry.BuildAllRules(_config);
+                        exclusions = new List<string>(_config.ExclusionPaths);
+                        includeRecycle = _config.AutoCleanIncludeRecycleBin;
+                        useRecycleBin = _config.UseRecycleBinForFiles;
+                        skipMins = _config.AutoCleanSkipRecentMinutes;
+                        thresholdMb = _config.AutoCleanThresholdMB;
+                        notify = _config.ShowTrayNotifications;
+                    }
+
                     List<CacheRule> targets = new List<CacheRule>();
                     for (int i = 0; i < all.Count; i++)
                     {
@@ -632,7 +749,7 @@ namespace LiteClean
                         {
                             continue;
                         }
-                        if (r.ExcludeFromAutoClean && !_config.AutoCleanIncludeRecycleBin)
+                        if (r.ExcludeFromAutoClean && !includeRecycle)
                         {
                             continue;
                         }
@@ -644,12 +761,11 @@ namespace LiteClean
                         return;
                     }
 
-                    int skipMins = _config.AutoCleanSkipRecentMinutes;
-                    if (_config.AutoCleanThresholdMB > 0)
+                    if (thresholdMb > 0)
                     {
                         Dictionary<string, ScanResult> scan = CacheEngine.ScanRules(
                             targets,
-                            _config.ExclusionPaths,
+                            exclusions,
                             skipMins,
                             CancellationToken.None,
                             null
@@ -659,7 +775,7 @@ namespace LiteClean
                         {
                             totalBytes += sr.TotalBytes;
                         }
-                        long thresholdBytes = (long)_config.AutoCleanThresholdMB * 1024L * 1024L;
+                        long thresholdBytes = (long)thresholdMb * 1024L * 1024L;
                         if (totalBytes < thresholdBytes)
                         {
                             return;
@@ -668,8 +784,8 @@ namespace LiteClean
 
                     CleanSummary summary = CacheEngine.CleanRules(
                         targets,
-                        _config.ExclusionPaths,
-                        _config.UseRecycleBinForFiles,
+                        exclusions,
+                        useRecycleBin,
                         skipMins,
                         CancellationToken.None,
                         null
@@ -685,7 +801,7 @@ namespace LiteClean
                     ConfigStore.AppendHistory(_config, hist);
                     ConfigStore.Save(_config);
 
-                    if (_config.ShowTrayNotifications && summary.TotalFreedBytes > 0)
+                    if (notify && summary.TotalFreedBytes > 0 && !_disposed && !_isExiting)
                     {
                         string msg = string.Format(
                             "定时清理完成：释放 {0}（删除 {1} 个文件，跳过 {2} 个）",
@@ -696,17 +812,24 @@ namespace LiteClean
                         _uiSync.Post(delegate { ShowBalloon("LiteClean 定时清理", msg); }, null);
                     }
                 }
+                catch
+                {
+                    // Prevent unhandled ThreadPool exception from crashing tray host
+                }
                 finally
                 {
-                    Interlocked.Exchange(ref _backgroundCleanRunning, 0);
-                    TrimMemory();
+                    EndClean();
+                    if (!_disposed && !_isExiting)
+                    {
+                        TrimMemory();
+                    }
                 }
             });
         }
 
         private void RunTrayCleanAsync(CacheCategory? categoryFilter, string scopeLabel)
         {
-            if (Interlocked.CompareExchange(ref _backgroundCleanRunning, 1, 0) != 0)
+            if (!TryBeginClean())
             {
                 ShowBalloon("LiteClean 提示", "后台正在执行清理任务，请稍候。");
                 return;
@@ -716,7 +839,18 @@ namespace LiteClean
             {
                 try
                 {
-                    List<CacheRule> all = RuleRegistry.BuildAllRules(_config);
+                    List<CacheRule> all;
+                    List<string> exclusions;
+                    bool useRecycleBin;
+                    bool notify;
+                    lock (ConfigStore.SyncLock)
+                    {
+                        all = RuleRegistry.BuildAllRules(_config);
+                        exclusions = new List<string>(_config.ExclusionPaths);
+                        useRecycleBin = _config.UseRecycleBinForFiles;
+                        notify = _config.ShowTrayNotifications;
+                    }
+
                     List<CacheRule> targets = new List<CacheRule>();
                     for (int i = 0; i < all.Count; i++)
                     {
@@ -734,8 +868,8 @@ namespace LiteClean
 
                     CleanSummary summary = CacheEngine.CleanRules(
                         targets,
-                        _config.ExclusionPaths,
-                        _config.UseRecycleBinForFiles,
+                        exclusions,
+                        useRecycleBin,
                         0,
                         CancellationToken.None,
                         null
@@ -751,7 +885,7 @@ namespace LiteClean
                     ConfigStore.AppendHistory(_config, hist);
                     ConfigStore.Save(_config);
 
-                    if (_config.ShowTrayNotifications)
+                    if (notify && !_disposed && !_isExiting)
                     {
                         string msg = string.Format(
                             "{0}完成：释放 {1}，删除 {2} 个文件，跳过 {3} 个",
@@ -763,17 +897,24 @@ namespace LiteClean
                         _uiSync.Post(delegate { ShowBalloon("LiteClean 快捷清理", msg); }, null);
                     }
                 }
+                catch
+                {
+                    // Prevent unhandled ThreadPool exception from crashing tray host
+                }
                 finally
                 {
-                    Interlocked.Exchange(ref _backgroundCleanRunning, 0);
-                    TrimMemory();
+                    EndClean();
+                    if (!_disposed && !_isExiting)
+                    {
+                        TrimMemory();
+                    }
                 }
             });
         }
 
         public void ShowBalloon(string title, string text)
         {
-            if (_notifyIcon != null && _notifyIcon.Visible)
+            if (!_disposed && !_isExiting && _notifyIcon != null && _notifyIcon.Visible)
             {
                 _notifyIcon.ShowBalloonTip(3000, title, text, ToolTipIcon.Info);
             }
@@ -803,6 +944,17 @@ namespace LiteClean
 
         public void ExitApplication()
         {
+            ExitApplication(false);
+        }
+
+        public void ExitApplication(bool fromMainFormClosing)
+        {
+            if (_isExiting)
+            {
+                return;
+            }
+            _isExiting = true;
+
             if (_scheduleTimer != null)
             {
                 _scheduleTimer.Stop();
@@ -815,7 +967,7 @@ namespace LiteClean
             {
                 _memForm.Close();
             }
-            if (_mainForm != null && !_mainForm.IsDisposed)
+            if (!fromMainFormClosing && _mainForm != null && !_mainForm.IsDisposed)
             {
                 _mainForm.Close();
             }
@@ -828,11 +980,18 @@ namespace LiteClean
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && !_disposed)
             {
+                _disposed = true;
                 if (_wakeWaitHandle != null)
                 {
-                    _wakeWaitHandle.Unregister(null);
+                    using (ManualResetEvent done = new ManualResetEvent(false))
+                    {
+                        if (_wakeWaitHandle.Unregister(done))
+                        {
+                            done.WaitOne(1000);
+                        }
+                    }
                     _wakeWaitHandle = null;
                 }
                 if (_scheduleTimer != null)

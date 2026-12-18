@@ -17,14 +17,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build LiteClean.exe
-        shell: pwsh
+        shell: powershell
         run: |
           .\build.ps1
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item .\LiteClean.exe .\dist\LiteClean.exe
           $ver = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { 'latest' }
           $zipName = "LiteClean-$ver-portable.zip"
-          Compress-Archive -Path .\dist\LiteClean.exe, .\README.md, .\LICENSE -DestinationPath ".\dist\$zipName" -Force
+          Compress-Archive -Path .\dist\LiteClean.exe, .\使用说明.txt, .\README.md, .\LICENSE -DestinationPath ".\dist\$zipName" -Force
           $hashes = Get-FileHash ".\dist\LiteClean.exe", ".\dist\$zipName" -Algorithm SHA256 |
             ForEach-Object { "{0}  {1}" -f $_.Hash.ToLowerInvariant(), (Split-Path $_.Path -Leaf) }
           Set-Content -Path .\dist\SHA256SUMS.txt -Value $hashes -Encoding UTF8

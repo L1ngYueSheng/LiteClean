@@ -41,7 +41,9 @@ namespace LiteClean
             ClientSize = new Size(460, 290);
             Font = new Font("Microsoft YaHei UI", 9F);
             BackColor = Color.FromArgb(247, 249, 252);
-            Icon = IconFactory.CreateAppIcon(32);
+            ShowIcon = true;
+            ShowInTaskbar = true;
+            Icon = IconFactory.GetWindowIcon();
 
             BuildUi();
             SyncConfigToControls();
@@ -264,7 +266,7 @@ namespace LiteClean
 
         private void OnElevateClick(object sender, EventArgs e)
         {
-            if (ConfigStore.RestartAsAdministrator("--tray"))
+            if (ConfigStore.RestartAsAdministrator(string.Empty))
             {
                 _appContext.ExitApplication();
             }
@@ -276,6 +278,11 @@ namespace LiteClean
             {
                 return;
             }
+            if (!_appContext.TryBeginMemOptimize())
+            {
+                _lblResult.Text = "后台正在执行内存优化，请稍候...";
+                return;
+            }
             _isOptimizing = true;
             _btnOptimize.Enabled = false;
             _btnOptimize.Text = "正在优化...";
@@ -284,52 +291,82 @@ namespace LiteClean
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                MemoryOptimizeResult res = MemoryOptimizer.OptimizeMemory();
+                MemoryOptimizeResult res = null;
+                string errMsg = null;
+                try
+                {
+                    res = MemoryOptimizer.OptimizeMemory();
+                }
+                catch (Exception ex)
+                {
+                    errMsg = ex.Message;
+                }
+                finally
+                {
+                    _appContext.EndMemOptimize();
+                }
+
                 SafeInvoke(delegate
                 {
                     RefreshMemoryStats();
 
-                    CleanHistoryItem hist = new CleanHistoryItem();
-                    hist.TimeText = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                    hist.Trigger = "手动";
-                    hist.Scope = "内存优化";
-                    hist.FreedBytes = res.FreedPhysBytes;
-                    hist.DeletedFiles = res.TrimmedProcessCount;
-                    hist.SkippedFiles = 0;
-                    ConfigStore.AppendHistory(_config, hist);
-                    ConfigStore.Save(_config);
+                    if (res != null)
+                    {
+                        CleanHistoryItem hist = new CleanHistoryItem();
+                        hist.TimeText = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                        hist.Trigger = "手动";
+                        hist.Scope = "内存优化";
+                        hist.FreedBytes = res.FreedPhysBytes;
+                        hist.DeletedFiles = res.TrimmedProcessCount;
+                        hist.SkippedFiles = 0;
+                        ConfigStore.AppendHistory(_config, hist);
+                        ConfigStore.Save(_config);
 
-                    string msg = string.Format(
-                        "优化完成：物理内存 {0}% → {1}%（释放 {2}），已优化 {3} 个进程。",
-                        res.Before.PhysUsagePercent,
-                        res.After.PhysUsagePercent,
-                        ConfigStore.FormatBytes(res.FreedPhysBytes),
-                        res.TrimmedProcessCount
-                    );
-                    _lblResult.Text = msg;
-                    _lblResult.ForeColor = Color.FromArgb(16, 138, 118);
+                        string msg = string.Format(
+                            "优化完成：物理内存 {0}% → {1}%（释放 {2}），已优化 {3} 个进程。",
+                            res.Before.PhysUsagePercent,
+                            res.After.PhysUsagePercent,
+                            ConfigStore.FormatBytes(res.FreedPhysBytes),
+                            res.TrimmedProcessCount
+                        );
+                        _lblResult.Text = msg;
+                        _lblResult.ForeColor = Color.FromArgb(16, 138, 118);
+
+                        if (_config.ShowTrayNotifications)
+                        {
+                            _appContext.ShowBalloon("LiteClean 内存优化", msg);
+                        }
+                    }
+                    else
+                    {
+                        _lblResult.Text = "内存优化失败：" + (errMsg ?? "未知错误");
+                        _lblResult.ForeColor = Color.FromArgb(190, 50, 50);
+                    }
+
                     _btnOptimize.Text = "优化内存";
                     _btnOptimize.Enabled = true;
                     _isOptimizing = false;
                     _appContext.TrimMemory();
-
-                    if (_config.ShowTrayNotifications)
-                    {
-                        _appContext.ShowBalloon("LiteClean 内存优化", msg);
-                    }
                 });
             });
         }
 
         private void SafeInvoke(Action action)
         {
-            if (IsDisposed || !IsHandleCreated)
+            if (IsDisposed || Disposing || !IsHandleCreated)
             {
                 return;
             }
             try
             {
-                BeginInvoke(action);
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (IsDisposed || Disposing)
+                    {
+                        return;
+                    }
+                    action();
+                });
             }
             catch
             {

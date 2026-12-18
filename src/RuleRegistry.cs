@@ -72,7 +72,7 @@ namespace LiteClean
             winTempRule.Category = CacheCategory.System;
             winTempRule.Kind = RuleKind.DirectoryPaths;
             winTempRule.Description = "系统服务及安装程序产生的临时文件（建议管理员权限）";
-            AddPathIfValid(winTempRule.Paths, Path.Combine(winDir, "Temp"));
+            AddPathIfValid(winTempRule.Paths, CombineSafe(winDir, "Temp"));
             winTempRule.RequiresAdmin = true;
             winTempRule.DefaultChecked = true;
             winTempRule.Enabled = true;
@@ -85,7 +85,7 @@ namespace LiteClean
             thumbRule.Category = CacheCategory.System;
             thumbRule.Kind = RuleKind.DirectoryPaths;
             thumbRule.Description = "资源管理器图片/视频预览与图标缓存，清理后按需自动重建";
-            AddPathIfValid(thumbRule.Paths, Path.Combine(localAppData, @"Microsoft\Windows\Explorer"));
+            AddPathIfValid(thumbRule.Paths, CombineSafe(localAppData, @"Microsoft\Windows\Explorer"));
             thumbRule.Patterns = "thumbcache_*.db;iconcache_*.db";
             thumbRule.Recursive = false;
             thumbRule.DefaultChecked = true;
@@ -99,12 +99,12 @@ namespace LiteClean
             shaderRule.Category = CacheCategory.System;
             shaderRule.Kind = RuleKind.DirectoryPaths;
             shaderRule.Description = "DirectX / NVIDIA / AMD / Intel 编译的图形着色器缓存";
-            AddPathIfValid(shaderRule.Paths, Path.Combine(localAppData, "D3DSCache"));
-            AddPathIfValid(shaderRule.Paths, Path.Combine(localAppData, @"NVIDIA\DXCache"));
-            AddPathIfValid(shaderRule.Paths, Path.Combine(localAppData, @"NVIDIA\GLCache"));
-            AddPathIfValid(shaderRule.Paths, Path.Combine(localAppData, @"AMD\DxCache"));
-            AddPathIfValid(shaderRule.Paths, Path.Combine(localAppData, @"AMD\GLCache"));
-            AddPathIfValid(shaderRule.Paths, Path.Combine(localAppData, @"Intel\ShaderCache"));
+            AddPathIfValid(shaderRule.Paths, CombineSafe(localAppData, "D3DSCache"));
+            AddPathIfValid(shaderRule.Paths, CombineSafe(localAppData, @"NVIDIA\DXCache"));
+            AddPathIfValid(shaderRule.Paths, CombineSafe(localAppData, @"NVIDIA\GLCache"));
+            AddPathIfValid(shaderRule.Paths, CombineSafe(localAppData, @"AMD\DxCache"));
+            AddPathIfValid(shaderRule.Paths, CombineSafe(localAppData, @"AMD\GLCache"));
+            AddPathIfValid(shaderRule.Paths, CombineSafe(localAppData, @"Intel\ShaderCache"));
             shaderRule.DefaultChecked = true;
             shaderRule.Enabled = true;
             list.Add(shaderRule);
@@ -116,9 +116,9 @@ namespace LiteClean
             werRule.Category = CacheCategory.System;
             werRule.Kind = RuleKind.DirectoryPaths;
             werRule.Description = "Windows 错误报告队列(WER)及程序崩溃转储文件(CrashDumps)";
-            AddPathIfValid(werRule.Paths, Path.Combine(localAppData, @"Microsoft\Windows\WER"));
-            AddPathIfValid(werRule.Paths, Path.Combine(programData, @"Microsoft\Windows\WER"));
-            AddPathIfValid(werRule.Paths, Path.Combine(localAppData, "CrashDumps"));
+            AddPathIfValid(werRule.Paths, CombineSafe(localAppData, @"Microsoft\Windows\WER"));
+            AddPathIfValid(werRule.Paths, CombineSafe(programData, @"Microsoft\Windows\WER"));
+            AddPathIfValid(werRule.Paths, CombineSafe(localAppData, "CrashDumps"));
             werRule.DefaultChecked = true;
             werRule.Enabled = true;
             list.Add(werRule);
@@ -141,7 +141,7 @@ namespace LiteClean
             wuRule.Category = CacheCategory.System;
             wuRule.Kind = RuleKind.DirectoryPaths;
             wuRule.Description = "已下载的系统更新安装包缓存（需管理员权限）";
-            AddPathIfValid(wuRule.Paths, Path.Combine(winDir, @"SoftwareDistribution\Download"));
+            AddPathIfValid(wuRule.Paths, CombineSafe(winDir, @"SoftwareDistribution\Download"));
             wuRule.RequiresAdmin = true;
             wuRule.DefaultChecked = false;
             wuRule.Enabled = false;
@@ -154,7 +154,7 @@ namespace LiteClean
             doRule.Category = CacheCategory.System;
             doRule.Kind = RuleKind.DirectoryPaths;
             doRule.Description = "系统更新与商店应用 P2P 分发缓存（需管理员权限）";
-            AddPathIfValid(doRule.Paths, Path.Combine(winDir, @"ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache"));
+            AddPathIfValid(doRule.Paths, CombineSafe(winDir, @"ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache"));
             doRule.RequiresAdmin = true;
             doRule.DefaultChecked = false;
             doRule.Enabled = false;
@@ -167,7 +167,7 @@ namespace LiteClean
             prefetchRule.Category = CacheCategory.System;
             prefetchRule.Kind = RuleKind.DirectoryPaths;
             prefetchRule.Description = "Windows 程序启动预读取文件 *.pf（需管理员，清理后按需重建）";
-            AddPathIfValid(prefetchRule.Paths, Path.Combine(winDir, "Prefetch"));
+            AddPathIfValid(prefetchRule.Paths, CombineSafe(winDir, "Prefetch"));
             prefetchRule.Patterns = "*.pf";
             prefetchRule.Recursive = false;
             prefetchRule.RequiresAdmin = true;
@@ -200,7 +200,7 @@ namespace LiteClean
             edgeRule.Category = CacheCategory.App;
             edgeRule.Kind = RuleKind.DirectoryPaths;
             edgeRule.Description = "仅清理网页/代码/GPU/着色器缓存，保留书签、历史、密码与 Cookie";
-            AddChromiumUserDataCachePaths(edgeRule.Paths, Path.Combine(localAppData, @"Microsoft\Edge\User Data"));
+            AddChromiumUserDataCachePaths(edgeRule.Paths, CombineSafe(localAppData, @"Microsoft\Edge\User Data"));
             edgeRule.DefaultChecked = true;
             edgeRule.Enabled = true;
             list.Add(edgeRule);
@@ -212,7 +212,7 @@ namespace LiteClean
             chromeRule.Category = CacheCategory.App;
             chromeRule.Kind = RuleKind.DirectoryPaths;
             chromeRule.Description = "仅清理网页/代码/GPU/着色器缓存，保留书签、历史、密码与 Cookie";
-            AddChromiumUserDataCachePaths(chromeRule.Paths, Path.Combine(localAppData, @"Google\Chrome\User Data"));
+            AddChromiumUserDataCachePaths(chromeRule.Paths, CombineSafe(localAppData, @"Google\Chrome\User Data"));
             chromeRule.DefaultChecked = true;
             chromeRule.Enabled = true;
             list.Add(chromeRule);
@@ -224,7 +224,7 @@ namespace LiteClean
             ffRule.Category = CacheCategory.App;
             ffRule.Kind = RuleKind.DirectoryPaths;
             ffRule.Description = "仅清理各配置档下 cache2 网页缓存，保留个人配置与扩展数据";
-            AddFirefoxCachePaths(ffRule.Paths, Path.Combine(localAppData, @"Mozilla\Firefox\Profiles"));
+            AddFirefoxCachePaths(ffRule.Paths, CombineSafe(localAppData, @"Mozilla\Firefox\Profiles"));
             ffRule.DefaultChecked = true;
             ffRule.Enabled = true;
             list.Add(ffRule);
@@ -236,10 +236,10 @@ namespace LiteClean
             otherBrowsersRule.Category = CacheCategory.App;
             otherBrowsersRule.Kind = RuleKind.DirectoryPaths;
             otherBrowsersRule.Description = "Brave / Vivaldi / Opera 网页与 GPU 缓存目录";
-            AddChromiumUserDataCachePaths(otherBrowsersRule.Paths, Path.Combine(localAppData, @"BraveSoftware\Brave-Browser\User Data"));
-            AddChromiumUserDataCachePaths(otherBrowsersRule.Paths, Path.Combine(localAppData, @"Vivaldi\User Data"));
-            AddChromiumUserDataCachePaths(otherBrowsersRule.Paths, Path.Combine(localAppData, @"Opera Software\Opera Stable"));
-            AddChromiumDirectProfileCachePaths(otherBrowsersRule.Paths, Path.Combine(localAppData, @"Opera Software\Opera Stable"));
+            AddChromiumUserDataCachePaths(otherBrowsersRule.Paths, CombineSafe(localAppData, @"BraveSoftware\Brave-Browser\User Data"));
+            AddChromiumUserDataCachePaths(otherBrowsersRule.Paths, CombineSafe(localAppData, @"Vivaldi\User Data"));
+            AddChromiumUserDataCachePaths(otherBrowsersRule.Paths, CombineSafe(localAppData, @"Opera Software\Opera Stable"));
+            AddChromiumDirectProfileCachePaths(otherBrowsersRule.Paths, CombineSafe(localAppData, @"Opera Software\Opera Stable"));
             otherBrowsersRule.DefaultChecked = true;
             otherBrowsersRule.Enabled = true;
             list.Add(otherBrowsersRule);
@@ -250,7 +250,7 @@ namespace LiteClean
             wechatRule.Name = "微信缓存 (安全模式)";
             wechatRule.Category = CacheCategory.App;
             wechatRule.Kind = RuleKind.DirectoryPaths;
-            wechatRule.Description = "仅清理 CEF/XWeb/FileStorage\\Cache 缓存，绝不触碰聊天记录与收发文件";
+            wechatRule.Description = "仅清理 CEF/XWeb 缓存与 FileStorage\\Cache，绝不触碰聊天记录与收发文件";
             AddWeChatSafeCachePaths(wechatRule.Paths, appData);
             wechatRule.DefaultChecked = true;
             wechatRule.Enabled = true;
@@ -263,12 +263,12 @@ namespace LiteClean
             qqRule.Category = CacheCategory.App;
             qqRule.Kind = RuleKind.DirectoryPaths;
             qqRule.Description = "仅清理 Temp、Cache、GPUCache、Code Cache 目录，不触碰聊天数据库";
-            AddElectronSubCaches(qqRule.Paths, Path.Combine(appData, "QQ"));
-            AddElectronSubCaches(qqRule.Paths, Path.Combine(appData, @"Tencent\QQ"));
-            AddElectronSubCaches(qqRule.Paths, Path.Combine(appData, @"Tencent\TIM"));
-            AddPathIfValid(qqRule.Paths, Path.Combine(appData, @"Tencent\QQ\Temp"));
-            AddPathIfValid(qqRule.Paths, Path.Combine(appData, @"Tencent\TIM\Temp"));
-            AddPathIfValid(qqRule.Paths, Path.Combine(localAppData, @"Tencent\QQ\Temp"));
+            AddElectronSubCaches(qqRule.Paths, CombineSafe(appData, "QQ"));
+            AddElectronSubCaches(qqRule.Paths, CombineSafe(appData, @"Tencent\QQ"));
+            AddElectronSubCaches(qqRule.Paths, CombineSafe(appData, @"Tencent\TIM"));
+            AddPathIfValid(qqRule.Paths, CombineSafe(appData, @"Tencent\QQ\Temp"));
+            AddPathIfValid(qqRule.Paths, CombineSafe(appData, @"Tencent\TIM\Temp"));
+            AddPathIfValid(qqRule.Paths, CombineSafe(localAppData, @"Tencent\QQ\Temp"));
             qqRule.DefaultChecked = true;
             qqRule.Enabled = true;
             list.Add(qqRule);
@@ -280,10 +280,10 @@ namespace LiteClean
             officeRule.Category = CacheCategory.App;
             officeRule.Kind = RuleKind.DirectoryPaths;
             officeRule.Description = "清理钉钉与飞书客户端的 Web/GPU/代码缓存";
-            AddElectronSubCaches(officeRule.Paths, Path.Combine(appData, "DingTalk"));
-            AddElectronSubCaches(officeRule.Paths, Path.Combine(localAppData, "DingTalk"));
-            AddElectronSubCaches(officeRule.Paths, Path.Combine(appData, "LarkShell"));
-            AddElectronSubCaches(officeRule.Paths, Path.Combine(localAppData, "LarkShell"));
+            AddElectronSubCaches(officeRule.Paths, CombineSafe(appData, "DingTalk"));
+            AddElectronSubCaches(officeRule.Paths, CombineSafe(localAppData, "DingTalk"));
+            AddElectronSubCaches(officeRule.Paths, CombineSafe(appData, "LarkShell"));
+            AddElectronSubCaches(officeRule.Paths, CombineSafe(localAppData, "LarkShell"));
             officeRule.DefaultChecked = true;
             officeRule.Enabled = true;
             list.Add(officeRule);
@@ -295,8 +295,8 @@ namespace LiteClean
             ideRule.Category = CacheCategory.App;
             ideRule.Kind = RuleKind.DirectoryPaths;
             ideRule.Description = "清理编辑器 Cache、CachedData、Code Cache 与 GPUCache（保留插件与设置）";
-            AddIdeCachePaths(ideRule.Paths, Path.Combine(appData, "Code"));
-            AddIdeCachePaths(ideRule.Paths, Path.Combine(appData, "Cursor"));
+            AddIdeCachePaths(ideRule.Paths, CombineSafe(appData, "Code"));
+            AddIdeCachePaths(ideRule.Paths, CombineSafe(appData, "Cursor"));
             ideRule.DefaultChecked = true;
             ideRule.Enabled = true;
             list.Add(ideRule);
@@ -308,12 +308,12 @@ namespace LiteClean
             devRule.Category = CacheCategory.App;
             devRule.Kind = RuleKind.DirectoryPaths;
             devRule.Description = "清理本地包管理器下载缓存（默认不勾选，清理后下次安装需重新拉取）";
-            AddPathIfValid(devRule.Paths, Path.Combine(localAppData, "npm-cache"));
-            AddPathIfValid(devRule.Paths, Path.Combine(appData, "npm-cache"));
-            AddPathIfValid(devRule.Paths, Path.Combine(localAppData, @"pip\cache"));
-            AddPathIfValid(devRule.Paths, Path.Combine(localAppData, @"NuGet\v3-cache"));
-            AddPathIfValid(devRule.Paths, Path.Combine(localAppData, @"NuGet\plugins-cache"));
-            AddPathIfValid(devRule.Paths, Path.Combine(localAppData, @"Yarn\Cache"));
+            AddPathIfValid(devRule.Paths, CombineSafe(localAppData, "npm-cache"));
+            AddPathIfValid(devRule.Paths, CombineSafe(appData, "npm-cache"));
+            AddPathIfValid(devRule.Paths, CombineSafe(localAppData, @"pip\cache"));
+            AddPathIfValid(devRule.Paths, CombineSafe(localAppData, @"NuGet\v3-cache"));
+            AddPathIfValid(devRule.Paths, CombineSafe(localAppData, @"NuGet\plugins-cache"));
+            AddPathIfValid(devRule.Paths, CombineSafe(localAppData, @"Yarn\Cache"));
             devRule.DefaultChecked = false;
             devRule.Enabled = false;
             list.Add(devRule);
@@ -325,8 +325,8 @@ namespace LiteClean
             mediaRule.Category = CacheCategory.App;
             mediaRule.Kind = RuleKind.DirectoryPaths;
             mediaRule.Description = "清理 Steam htmlcache 与 Discord Cache / Code Cache / GPUCache";
-            AddPathIfValid(mediaRule.Paths, Path.Combine(localAppData, @"Steam\htmlcache"));
-            AddElectronSubCaches(mediaRule.Paths, Path.Combine(appData, "Discord"));
+            AddPathIfValid(mediaRule.Paths, CombineSafe(localAppData, @"Steam\htmlcache"));
+            AddElectronSubCaches(mediaRule.Paths, CombineSafe(appData, "Discord"));
             mediaRule.DefaultChecked = true;
             mediaRule.Enabled = true;
             list.Add(mediaRule);
@@ -346,6 +346,10 @@ namespace LiteClean
                 string[] subDirs = Directory.GetDirectories(userDataDir, "Profile *");
                 for (int i = 0; i < subDirs.Length; i++)
                 {
+                    if ((File.GetAttributes(subDirs[i]) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
                     AddChromiumDirectProfileCachePaths(target, subDirs[i]);
                 }
             }
@@ -383,6 +387,10 @@ namespace LiteClean
                 string[] profiles = Directory.GetDirectories(profilesRoot);
                 for (int i = 0; i < profiles.Length; i++)
                 {
+                    if ((File.GetAttributes(profiles[i]) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
                     AddPathIfValid(target, Path.Combine(profiles[i], "cache2"));
                 }
             }
@@ -394,10 +402,10 @@ namespace LiteClean
 
         private static void AddWeChatSafeCachePaths(List<string> target, string appData)
         {
-            AddPathIfValid(target, Path.Combine(appData, @"Tencent\WeChat\All Users\cef_cache"));
-            AddPathIfValid(target, Path.Combine(appData, @"Tencent\WeChat\xweb"));
-            AddPathIfValid(target, Path.Combine(appData, @"Tencent\xwechat\cache"));
-            AddPathIfValid(target, Path.Combine(appData, @"Tencent\xwechat\net_cache"));
+            AddPathIfValid(target, CombineSafe(appData, @"Tencent\WeChat\All Users\cef_cache"));
+            AddPathIfValid(target, CombineSafe(appData, @"Tencent\WeChat\xweb\cache"));
+            AddPathIfValid(target, CombineSafe(appData, @"Tencent\xwechat\cache"));
+            AddPathIfValid(target, CombineSafe(appData, @"Tencent\xwechat\net_cache"));
 
             List<string> wechatBases = new List<string>();
             string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -448,6 +456,10 @@ namespace LiteClean
                     string[] accountDirs = Directory.GetDirectories(baseDir);
                     for (int j = 0; j < accountDirs.Length; j++)
                     {
+                        if ((File.GetAttributes(accountDirs[j]) & FileAttributes.ReparsePoint) != 0)
+                        {
+                            continue;
+                        }
                         // Strictly target FileStorage\Cache and never Msg/File/Image/Video
                         AddPathIfValid(target, Path.Combine(accountDirs[j], @"FileStorage\Cache"));
                         AddPathIfValid(target, Path.Combine(accountDirs[j], @"FileStorage\Temp"));
@@ -467,10 +479,18 @@ namespace LiteClean
                 return;
             }
             AddPathIfValid(target, Path.Combine(rootDir, "Cache"));
-            AddPathIfValid(target, Path.Combine(rootDir, @"Cache\Cache_Data"));
             AddPathIfValid(target, Path.Combine(rootDir, "Code Cache"));
             AddPathIfValid(target, Path.Combine(rootDir, "GPUCache"));
             AddPathIfValid(target, Path.Combine(rootDir, "Temp"));
+        }
+
+        private static string CombineSafe(string baseDir, string relativePath)
+        {
+            if (string.IsNullOrEmpty(baseDir) || string.IsNullOrEmpty(relativePath))
+            {
+                return string.Empty;
+            }
+            return Path.Combine(baseDir, relativePath);
         }
 
         private static void AddIdeCachePaths(List<string> target, string rootDir)

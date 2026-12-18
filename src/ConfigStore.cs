@@ -13,38 +13,60 @@ namespace LiteClean
         private const string RunRegistryKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string RunValueName = "LiteClean";
         private const int MaxHistoryCount = 30;
+        private static readonly object _syncLock = new object();
+        private static string _cachedConfigPath;
+        private static bool? _cachedIsAdmin;
+
+        public static object SyncLock
+        {
+            get { return _syncLock; }
+        }
 
         public static string GetConfigFilePath()
         {
-            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-            string portablePath = Path.Combine(exeDir, "LiteClean.ini");
-            if (File.Exists(portablePath))
+            lock (_syncLock)
             {
-                if (CanWriteToFile(portablePath))
+                if (!string.IsNullOrEmpty(_cachedConfigPath))
                 {
-                    return portablePath;
+                    return _cachedConfigPath;
                 }
-            }
-            else if (CanWriteToDirectory(exeDir))
-            {
-                return portablePath;
-            }
 
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string appDir = Path.Combine(localAppData, "LiteClean");
-            if (!Directory.Exists(appDir))
-            {
-                Directory.CreateDirectory(appDir);
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                string portablePath = Path.Combine(exeDir, "LiteClean.ini");
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string appDir = Path.Combine(localAppData, "LiteClean");
+                string localPath = Path.Combine(appDir, "LiteClean.ini");
+
+                if (File.Exists(portablePath))
+                {
+                    bool accessDenied;
+                    if (CanWriteToFile(portablePath, out accessDenied) || !accessDenied)
+                    {
+                        _cachedConfigPath = portablePath;
+                        return _cachedConfigPath;
+                    }
+                }
+                else if (!File.Exists(localPath) && CanWriteToDirectory(exeDir))
+                {
+                    _cachedConfigPath = portablePath;
+                    return _cachedConfigPath;
+                }
+
+                if (!Directory.Exists(appDir))
+                {
+                    Directory.CreateDirectory(appDir);
+                }
+                _cachedConfigPath = localPath;
+                return _cachedConfigPath;
             }
-            return Path.Combine(appDir, "LiteClean.ini");
         }
 
         private static bool CanWriteToDirectory(string dir)
         {
             try
             {
-                string probe = Path.Combine(dir, ".liteclean_write_probe_" + Process.GetCurrentProcess().Id.ToString());
-                using (FileStream fs = new FileStream(probe, FileMode.Create, FileAccess.Write, FileShare.None))
+                string probe = Path.Combine(dir, ".liteclean_write_probe_" + Guid.NewGuid().ToString("N"));
+                using (FileStream fs = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     fs.WriteByte(0x20);
                 }
@@ -57,14 +79,20 @@ namespace LiteClean
             }
         }
 
-        private static bool CanWriteToFile(string filePath)
+        private static bool CanWriteToFile(string filePath, out bool accessDenied)
         {
+            accessDenied = false;
             try
             {
-                using (FileStream fs = new FileStream(filePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read))
+                using (FileStream fs = new FileStream(filePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite))
                 {
                     return fs.CanWrite;
                 }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                accessDenied = true;
+                return false;
             }
             catch
             {
@@ -77,16 +105,19 @@ namespace LiteClean
             AppConfig config = new AppConfig();
             string path = GetConfigFilePath();
 
-            if (File.Exists(path))
+            lock (_syncLock)
             {
-                try
+                if (File.Exists(path))
                 {
-                    string[] lines = File.ReadAllLines(path, Encoding.UTF8);
-                    ParseIniLines(lines, config);
-                }
-                catch
-                {
-                    // Fallback to defaults on parse error
+                    try
+                    {
+                        string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+                        ParseIniLines(lines, config);
+                    }
+                    catch
+                    {
+                        // Fallback to defaults on parse error
+                    }
                 }
             }
 
@@ -102,82 +133,105 @@ namespace LiteClean
                 return;
             }
 
-            StringBuilder sb = new StringBuilder(2048);
-            sb.AppendLine("; LiteClean UTF-8 Configuration");
-            sb.AppendLine("[Settings]");
-            sb.AppendLine("CloseToTray=" + BoolToStr(config.CloseToTray));
-            sb.AppendLine("ShowTrayNotifications=" + BoolToStr(config.ShowTrayNotifications));
-            sb.AppendLine("AutoStartWithWindows=" + BoolToStr(config.AutoStartWithWindows));
-            sb.AppendLine("UseRecycleBinForFiles=" + BoolToStr(config.UseRecycleBinForFiles));
-            sb.AppendLine("AutoCleanEnabled=" + BoolToStr(config.AutoCleanEnabled));
-            sb.AppendLine("AutoCleanIntervalMinutes=" + config.AutoCleanIntervalMinutes.ToString());
-            sb.AppendLine("AutoCleanThresholdMB=" + config.AutoCleanThresholdMB.ToString());
-            sb.AppendLine("AutoCleanSkipRecentMinutes=" + config.AutoCleanSkipRecentMinutes.ToString());
-            sb.AppendLine("AutoCleanIncludeRecycleBin=" + BoolToStr(config.AutoCleanIncludeRecycleBin));
-            sb.AppendLine("AutoMemCleanEnabled=" + BoolToStr(config.AutoMemCleanEnabled));
-            sb.AppendLine("AutoMemCleanThresholdPercent=" + config.AutoMemCleanThresholdPercent.ToString());
-            sb.AppendLine("AutoMemCleanCooldownMinutes=" + config.AutoMemCleanCooldownMinutes.ToString());
-            sb.AppendLine();
-
-            sb.AppendLine("[Rules]");
-            foreach (KeyValuePair<string, bool> kv in config.RuleEnabledOverrides)
+            lock (_syncLock)
             {
-                sb.AppendLine(EscapeValue(kv.Key) + "=" + BoolToStr(kv.Value));
-            }
-            sb.AppendLine();
-
-            for (int i = 0; i < config.CustomRules.Count; i++)
-            {
-                CacheRule rule = config.CustomRules[i];
-                sb.AppendLine("[CustomRule." + i.ToString() + "]");
-                sb.AppendLine("Id=" + EscapeValue(rule.Id));
-                sb.AppendLine("Name=" + EscapeValue(rule.Name));
-                sb.AppendLine("Paths=" + EscapeValue(string.Join("|", rule.Paths.ToArray())));
-                sb.AppendLine("Patterns=" + EscapeValue(rule.Patterns));
-                sb.AppendLine("Recursive=" + BoolToStr(rule.Recursive));
-                sb.AppendLine("MinAgeDays=" + rule.MinAgeDays.ToString());
-                sb.AppendLine("Enabled=" + BoolToStr(rule.Enabled));
-                sb.AppendLine("Description=" + EscapeValue(rule.Description));
+                StringBuilder sb = new StringBuilder(2048);
+                sb.AppendLine("; LiteClean UTF-8 Configuration");
+                sb.AppendLine("[Settings]");
+                sb.AppendLine("CloseToTray=" + BoolToStr(config.CloseToTray));
+                sb.AppendLine("ShowTrayNotifications=" + BoolToStr(config.ShowTrayNotifications));
+                sb.AppendLine("AutoStartWithWindows=" + BoolToStr(config.AutoStartWithWindows));
+                sb.AppendLine("UseRecycleBinForFiles=" + BoolToStr(config.UseRecycleBinForFiles));
+                sb.AppendLine("AutoCleanEnabled=" + BoolToStr(config.AutoCleanEnabled));
+                sb.AppendLine("AutoCleanIntervalMinutes=" + config.AutoCleanIntervalMinutes.ToString());
+                sb.AppendLine("AutoCleanThresholdMB=" + config.AutoCleanThresholdMB.ToString());
+                sb.AppendLine("AutoCleanSkipRecentMinutes=" + config.AutoCleanSkipRecentMinutes.ToString());
+                sb.AppendLine("AutoCleanIncludeRecycleBin=" + BoolToStr(config.AutoCleanIncludeRecycleBin));
+                sb.AppendLine("AutoMemCleanEnabled=" + BoolToStr(config.AutoMemCleanEnabled));
+                sb.AppendLine("AutoMemCleanThresholdPercent=" + config.AutoMemCleanThresholdPercent.ToString());
+                sb.AppendLine("AutoMemCleanCooldownMinutes=" + config.AutoMemCleanCooldownMinutes.ToString());
                 sb.AppendLine();
-            }
 
-            sb.AppendLine("[Exclusions]");
-            for (int i = 0; i < config.ExclusionPaths.Count; i++)
-            {
-                sb.AppendLine("Path" + i.ToString() + "=" + EscapeValue(config.ExclusionPaths[i]));
-            }
-            sb.AppendLine();
+                sb.AppendLine("[Rules]");
+                foreach (KeyValuePair<string, bool> kv in config.RuleEnabledOverrides)
+                {
+                    sb.AppendLine(EscapeValue(kv.Key) + "=" + BoolToStr(kv.Value));
+                }
+                sb.AppendLine();
 
-            sb.AppendLine("[History]");
-            int start = 0;
-            if (config.History.Count > MaxHistoryCount)
-            {
-                start = config.History.Count - MaxHistoryCount;
-            }
-            int idx = 0;
-            for (int i = start; i < config.History.Count; i++)
-            {
-                CleanHistoryItem item = config.History[i];
-                string packed = string.Format(
-                    "{0}\t{1}\t{2}\t{3}\t{4}\t{5}",
-                    EscapeValue(item.TimeText),
-                    EscapeValue(item.Trigger),
-                    EscapeValue(item.Scope),
-                    item.FreedBytes.ToString(),
-                    item.DeletedFiles.ToString(),
-                    item.SkippedFiles.ToString()
-                );
-                sb.AppendLine("Item" + idx.ToString() + "=" + packed);
-                idx++;
-            }
+                for (int i = 0; i < config.CustomRules.Count; i++)
+                {
+                    CacheRule rule = config.CustomRules[i];
+                    sb.AppendLine("[CustomRule." + i.ToString() + "]");
+                    sb.AppendLine("Id=" + EscapeValue(rule.Id));
+                    sb.AppendLine("Name=" + EscapeValue(rule.Name));
+                    sb.AppendLine("Paths=" + EscapeValue(string.Join("|", rule.Paths.ToArray())));
+                    sb.AppendLine("Patterns=" + EscapeValue(rule.Patterns));
+                    sb.AppendLine("Recursive=" + BoolToStr(rule.Recursive));
+                    sb.AppendLine("MinAgeDays=" + rule.MinAgeDays.ToString());
+                    sb.AppendLine("Enabled=" + BoolToStr(rule.Enabled));
+                    sb.AppendLine("Description=" + EscapeValue(rule.Description));
+                    sb.AppendLine();
+                }
 
-            string path = GetConfigFilePath();
-            string dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-            {
-                Directory.CreateDirectory(dir);
+                sb.AppendLine("[Exclusions]");
+                for (int i = 0; i < config.ExclusionPaths.Count; i++)
+                {
+                    sb.AppendLine("Path" + i.ToString() + "=" + EscapeValue(config.ExclusionPaths[i]));
+                }
+                sb.AppendLine();
+
+                sb.AppendLine("[History]");
+                int start = 0;
+                if (config.History.Count > MaxHistoryCount)
+                {
+                    start = config.History.Count - MaxHistoryCount;
+                }
+                int idx = 0;
+                for (int i = start; i < config.History.Count; i++)
+                {
+                    CleanHistoryItem item = config.History[i];
+                    string packed = string.Format(
+                        "{0}\t{1}\t{2}\t{3}\t{4}\t{5}",
+                        EscapeValue(item.TimeText),
+                        EscapeValue(item.Trigger),
+                        EscapeValue(item.Scope),
+                        item.FreedBytes.ToString(),
+                        item.DeletedFiles.ToString(),
+                        item.SkippedFiles.ToString()
+                    );
+                    sb.AppendLine("Item" + idx.ToString() + "=" + packed);
+                    idx++;
+                }
+
+                string path = GetConfigFilePath();
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                string tempPath = path + ".tmp." + Guid.NewGuid().ToString("N");
+                try
+                {
+                    File.WriteAllText(tempPath, sb.ToString(), new UTF8Encoding(false));
+                    if (File.Exists(path))
+                    {
+                        File.Replace(tempPath, path, null, true);
+                    }
+                    else
+                    {
+                        File.Move(tempPath, path);
+                    }
+                }
+                finally
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        try { File.Delete(tempPath); } catch { }
+                    }
+                }
             }
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
         }
 
         private static void ParseIniLines(string[] lines, AppConfig config)
@@ -393,10 +447,13 @@ namespace LiteClean
             {
                 return;
             }
-            config.History.Add(item);
-            while (config.History.Count > MaxHistoryCount)
+            lock (_syncLock)
             {
-                config.History.RemoveAt(0);
+                config.History.Add(item);
+                while (config.History.Count > MaxHistoryCount)
+                {
+                    config.History.RemoveAt(0);
+                }
             }
         }
 
@@ -432,8 +489,11 @@ namespace LiteClean
                     }
                     if (enable)
                     {
-                        string exePath = Process.GetCurrentProcess().MainModule.FileName;
-                        key.SetValue(RunValueName, "\"" + exePath + "\" --tray");
+                        using (Process cur = Process.GetCurrentProcess())
+                        {
+                            string exePath = cur.MainModule.FileName;
+                            key.SetValue(RunValueName, "\"" + exePath + "\" --tray");
+                        }
                     }
                     else
                     {
@@ -455,11 +515,36 @@ namespace LiteClean
                 return true;
             }
 
+            string expanded = Environment.ExpandEnvironmentVariables(rawPath.Trim());
+            if (expanded.Length == 0)
+            {
+                return true;
+            }
+
+            if (expanded.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                expanded.StartsWith(@"\\.\", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            bool isUnc = expanded.StartsWith(@"\\", StringComparison.Ordinal);
+            bool isDriveAbs = expanded.Length >= 3 &&
+                char.IsLetter(expanded[0]) &&
+                expanded[1] == ':' &&
+                (expanded[2] == '\\' || expanded[2] == '/');
+            if (!isUnc && !isDriveAbs)
+            {
+                return true;
+            }
+
             string normalized;
             try
             {
-                string expanded = Environment.ExpandEnvironmentVariables(rawPath.Trim());
                 normalized = Path.GetFullPath(expanded).TrimEnd('\\', '/');
+                if (normalized.Length == 2 && normalized[1] == ':')
+                {
+                    normalized += "\\";
+                }
             }
             catch
             {
@@ -468,30 +553,51 @@ namespace LiteClean
 
             if (normalized.Length <= 3)
             {
-                // Drive root like C: or C:\
                 return true;
             }
 
             if (normalized.StartsWith(@"\\", StringComparison.Ordinal))
             {
-                // Avoid UNC root shares without deeper directory
-                string[] uncParts = normalized.TrimStart('\\').Split('\\');
+                string[] uncParts = normalized.TrimStart('\\').Split(new char[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
                 if (uncParts.Length <= 2)
+                {
+                    return true;
+                }
+                if (uncParts[1].EndsWith("$", StringComparison.Ordinal) ||
+                    string.Equals(uncParts[0], "localhost", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(uncParts[0], "127.0.0.1", StringComparison.Ordinal))
                 {
                     return true;
                 }
             }
 
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string usersRoot = !string.IsNullOrEmpty(userProfile) && Directory.GetParent(userProfile) != null
+                ? Directory.GetParent(userProfile).FullName
+                : string.Empty;
+            string appDataParent = !string.IsNullOrEmpty(localAppData) && Directory.GetParent(localAppData) != null
+                ? Directory.GetParent(localAppData).FullName
+                : string.Empty;
+            string downloads = !string.IsNullOrEmpty(userProfile) ? Path.Combine(userProfile, "Downloads") : string.Empty;
+            string oneDrive = Environment.GetEnvironmentVariable("OneDrive");
+            string rootDrive = !string.IsNullOrEmpty(winDir) ? Path.GetPathRoot(winDir) : "C:\\";
+
             string[] protectedExact = new string[]
             {
-                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                winDir,
                 Environment.GetFolderPath(Environment.SpecialFolder.System),
                 Environment.GetFolderPath(Environment.SpecialFolder.SystemX86),
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFilesX86),
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                usersRoot,
+                userProfile,
+                appDataParent,
+                downloads,
+                oneDrive,
                 Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
                 Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
                 Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
@@ -499,8 +605,10 @@ namespace LiteClean
                 Environment.GetFolderPath(Environment.SpecialFolder.MyMusic),
                 Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)
+                localAppData,
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                !string.IsNullOrEmpty(rootDrive) ? Path.Combine(rootDrive, "Boot") : string.Empty,
+                !string.IsNullOrEmpty(rootDrive) ? Path.Combine(rootDrive, "Recovery") : string.Empty
             };
 
             for (int i = 0; i < protectedExact.Length; i++)
@@ -511,23 +619,26 @@ namespace LiteClean
                     continue;
                 }
                 string normP = Path.GetFullPath(p).TrimEnd('\\', '/');
-                if (string.Equals(normalized, normP, StringComparison.OrdinalIgnoreCase))
+                if (IsSameOrChildPath(normP, normalized))
                 {
                     return true;
                 }
             }
 
-            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             if (!string.IsNullOrEmpty(winDir))
             {
-                string sys32 = Path.Combine(winDir, "System32").TrimEnd('\\');
-                string sysWow = Path.Combine(winDir, "SysWOW64").TrimEnd('\\');
-                string winSxs = Path.Combine(winDir, "WinSxS").TrimEnd('\\');
-                if (IsSameOrChildPath(normalized, sys32) ||
-                    IsSameOrChildPath(normalized, sysWow) ||
-                    IsSameOrChildPath(normalized, winSxs))
+                string[] protectedSubtrees = new string[]
                 {
-                    return true;
+                    "System32", "SysWOW64", "WinSxS", "Boot", "Installer",
+                    "Microsoft.NET", "assembly", "Fonts", "SystemApps", "servicing"
+                };
+                for (int i = 0; i < protectedSubtrees.Length; i++)
+                {
+                    string sub = Path.Combine(winDir, protectedSubtrees[i]).TrimEnd('\\');
+                    if (IsSameOrChildPath(normalized, sub))
+                    {
+                        return true;
+                    }
                 }
             }
 
@@ -551,11 +662,19 @@ namespace LiteClean
 
         public static bool IsAdministrator()
         {
+            if (_cachedIsAdmin.HasValue)
+            {
+                return _cachedIsAdmin.Value;
+            }
             try
             {
-                WindowsIdentity id = WindowsIdentity.GetCurrent();
-                WindowsPrincipal principal = new WindowsPrincipal(id);
-                return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                {
+                    WindowsPrincipal principal = new WindowsPrincipal(id);
+                    bool res = principal.IsInRole(WindowsBuiltInRole.Administrator);
+                    _cachedIsAdmin = res;
+                    return res;
+                }
             }
             catch
             {
@@ -567,13 +686,19 @@ namespace LiteClean
         {
             try
             {
+                string combinedArgs = string.IsNullOrEmpty(args) ? "--elevated-wait" : (args.Trim() + " --elevated-wait");
                 ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = Process.GetCurrentProcess().MainModule.FileName;
-                psi.Arguments = args ?? string.Empty;
+                using (Process cur = Process.GetCurrentProcess())
+                {
+                    psi.FileName = cur.MainModule.FileName;
+                }
+                psi.Arguments = combinedArgs;
                 psi.Verb = "runas";
                 psi.UseShellExecute = true;
-                Process.Start(psi);
-                return true;
+                using (Process started = Process.Start(psi))
+                {
+                    return started != null;
+                }
             }
             catch
             {

@@ -8,6 +8,7 @@ namespace LiteClean
         internal const int FILE_ATTRIBUTE_READONLY = 0x1;
         internal const int FILE_ATTRIBUTE_DIRECTORY = 0x10;
         internal const int FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+        internal const int INVALID_FILE_ATTRIBUTES = -1;
         internal static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
 
         internal const uint SHERB_NOCONFIRMATION = 0x00000001;
@@ -19,6 +20,7 @@ namespace LiteClean
         internal const ushort FOF_NOCONFIRMATION = 0x0010;
         internal const ushort FOF_ALLOWUNDO = 0x0040;
         internal const ushort FOF_NOERRORUI = 0x0400;
+        internal const ushort FOF_WANTNUKEWARNING = 0x4000;
 
         internal const int ATTACH_PARENT_PROCESS = -1;
 
@@ -86,16 +88,24 @@ namespace LiteClean
             public string cAlternateFileName;
         }
 
-        [StructLayout(LayoutKind.Sequential, Pack = 8)]
-        internal struct SHQUERYRBINFO
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        internal struct SHQUERYRBINFO32
         {
             public int cbSize;
             public long i64Size;
             public long i64NumItems;
         }
 
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        internal struct SHFILEOPSTRUCTW
+        [StructLayout(LayoutKind.Sequential, Pack = 8)]
+        internal struct SHQUERYRBINFO64
+        {
+            public int cbSize;
+            public long i64Size;
+            public long i64NumItems;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1, CharSet = CharSet.Unicode)]
+        internal struct SHFILEOPSTRUCTW32
         {
             public IntPtr hwnd;
             public uint wFunc;
@@ -107,6 +117,35 @@ namespace LiteClean
             public IntPtr hNameMappings;
             public string lpszProgressTitle;
         }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct SHFILEOPSTRUCTW64
+        {
+            public IntPtr hwnd;
+            public uint wFunc;
+            public string pFrom;
+            public string pTo;
+            public ushort fFlags;
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool fAnyOperationsAborted;
+            public IntPtr hNameMappings;
+            public string lpszProgressTitle;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern int GetFileAttributesW(string lpFileName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool SetFileAttributesW(string lpFileName, int dwFileAttributes);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool DeleteFileW(string lpFileName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool RemoveDirectoryW(string lpPathName);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         internal static extern IntPtr FindFirstFileW(string lpFileName, out WIN32_FIND_DATAW lpFindFileData);
@@ -146,14 +185,82 @@ namespace LiteClean
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool DnsFlushResolverCache();
 
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        internal static extern int SHQueryRecycleBinW(string pszRootPath, ref SHQUERYRBINFO pSHQueryRBInfo);
+        [DllImport("shell32.dll", EntryPoint = "SHQueryRecycleBinW", CharSet = CharSet.Unicode)]
+        internal static extern int SHQueryRecycleBinW32(string pszRootPath, ref SHQUERYRBINFO32 pSHQueryRBInfo);
+
+        [DllImport("shell32.dll", EntryPoint = "SHQueryRecycleBinW", CharSet = CharSet.Unicode)]
+        internal static extern int SHQueryRecycleBinW64(string pszRootPath, ref SHQUERYRBINFO64 pSHQueryRBInfo);
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         internal static extern int SHEmptyRecycleBinW(IntPtr hwnd, string pszRootPath, uint dwFlags);
 
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        internal static extern int SHFileOperationW(ref SHFILEOPSTRUCTW FileOp);
+        [DllImport("shell32.dll", EntryPoint = "SHFileOperationW", CharSet = CharSet.Unicode)]
+        internal static extern int SHFileOperationW32(ref SHFILEOPSTRUCTW32 FileOp);
+
+        [DllImport("shell32.dll", EntryPoint = "SHFileOperationW", CharSet = CharSet.Unicode)]
+        internal static extern int SHFileOperationW64(ref SHFILEOPSTRUCTW64 FileOp);
+
+        internal static int QueryRecycleBin(out long sizeBytes, out int itemCount)
+        {
+            sizeBytes = 0;
+            itemCount = 0;
+            if (IntPtr.Size == 4)
+            {
+                SHQUERYRBINFO32 info32 = new SHQUERYRBINFO32();
+                info32.cbSize = Marshal.SizeOf(typeof(SHQUERYRBINFO32));
+                int hr32 = SHQueryRecycleBinW32(null, ref info32);
+                if (hr32 == 0)
+                {
+                    sizeBytes = info32.i64Size > 0 ? info32.i64Size : 0;
+                    itemCount = info32.i64NumItems > int.MaxValue ? int.MaxValue : (int)Math.Max(0, info32.i64NumItems);
+                }
+                return hr32;
+            }
+            else
+            {
+                SHQUERYRBINFO64 info64 = new SHQUERYRBINFO64();
+                info64.cbSize = Marshal.SizeOf(typeof(SHQUERYRBINFO64));
+                int hr64 = SHQueryRecycleBinW64(null, ref info64);
+                if (hr64 == 0)
+                {
+                    sizeBytes = info64.i64Size > 0 ? info64.i64Size : 0;
+                    itemCount = info64.i64NumItems > int.MaxValue ? int.MaxValue : (int)Math.Max(0, info64.i64NumItems);
+                }
+                return hr64;
+            }
+        }
+
+        internal static bool MoveFileToRecycleBin(string fullPath)
+        {
+            if (string.IsNullOrEmpty(fullPath) || fullPath.Length >= 260 ||
+                fullPath.IndexOf('*') >= 0 || fullPath.IndexOf('?') >= 0 ||
+                fullPath.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            ushort flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING;
+            string pFrom = fullPath + "\0\0";
+
+            if (IntPtr.Size == 4)
+            {
+                SHFILEOPSTRUCTW32 op32 = new SHFILEOPSTRUCTW32();
+                op32.wFunc = FO_DELETE;
+                op32.pFrom = pFrom;
+                op32.fFlags = flags;
+                int ret32 = SHFileOperationW32(ref op32);
+                return ret32 == 0 && !op32.fAnyOperationsAborted && !System.IO.File.Exists(fullPath);
+            }
+            else
+            {
+                SHFILEOPSTRUCTW64 op64 = new SHFILEOPSTRUCTW64();
+                op64.wFunc = FO_DELETE;
+                op64.pFrom = pFrom;
+                op64.fFlags = flags;
+                int ret64 = SHFileOperationW64(ref op64);
+                return ret64 == 0 && !op64.fAnyOperationsAborted && !System.IO.File.Exists(fullPath);
+            }
+        }
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

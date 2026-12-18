@@ -1,11 +1,24 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Windows.Forms;
 
 namespace LiteClean
 {
     internal static class IconFactory
     {
+        public static Icon GetWindowIcon()
+        {
+            int size = Math.Max(32, Math.Min(64, SystemInformation.IconSize.Width));
+            return CreateAppIcon(size);
+        }
+
+        public static Icon GetTrayIcon()
+        {
+            int size = Math.Max(16, Math.Min(32, SystemInformation.SmallIconSize.Width));
+            return CreateAppIcon(size);
+        }
+
         public static Icon CreateAppIcon(int size)
         {
             using (Bitmap bmp = new Bitmap(size, size))

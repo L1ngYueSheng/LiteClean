@@ -53,13 +53,37 @@ def sha256(path: str) -> str:
     return h.hexdigest()
 
 
+def _latest_source_mtime() -> float:
+    latest = 0.0
+    src_dir = os.path.join(PROJ, "src")
+    if os.path.isdir(src_dir):
+        for name in os.listdir(src_dir):
+            if name.lower().endswith(".cs"):
+                latest = max(latest, os.path.getmtime(os.path.join(src_dir, name)))
+    ico_path = os.path.join(PROJ, "assets", "app.ico")
+    if os.path.isfile(ico_path):
+        latest = max(latest, os.path.getmtime(ico_path))
+    return latest
+
+
 def ensure_exe(temp_dir: str) -> str:
-    """Return validated dist/LiteClean.exe or compile into temp_dir."""
+    """Return up-to-date dist/LiteClean.exe or compile cleanly into temp_dir."""
+    latest_src = _latest_source_mtime()
     if os.path.isfile(DIST_EXE) and os.path.getsize(DIST_EXE) > 20 * 1024:
-        return DIST_EXE
+        if os.path.getmtime(DIST_EXE) >= latest_src:
+            return DIST_EXE
 
     if not os.path.isfile(CSC_EXE):
-        raise SystemExit(f"!! 找不到 {DIST_EXE} 且无法定位编译器 {CSC_EXE}")
+        raise SystemExit(f"!! 找不到最新的 {DIST_EXE} 且无法定位编译器 {CSC_EXE}")
+
+    ico_path = os.path.join(PROJ, "assets", "app.ico")
+    gen_script = os.path.join(PROJ, "tools", "generate_icon.ps1")
+    if not os.path.isfile(ico_path) and os.path.isfile(gen_script):
+        subprocess.run(
+            ["powershell", "-ExecutionPolicy", "Bypass", "-File", gen_script],
+            cwd=PROJ,
+            check=True,
+        )
 
     src_dir = os.path.join(PROJ, "src")
     cs_files = sorted(
@@ -85,7 +109,10 @@ def ensure_exe(temp_dir: str) -> str:
         "/r:System.Drawing.dll",
         "/r:System.Windows.Forms.dll",
         f"/out:{out_exe}",
-    ] + cs_files
+    ]
+    if os.path.isfile(ico_path):
+        cmd.append(f"/win32icon:{ico_path}")
+    cmd.extend(cs_files)
     res = subprocess.run(cmd)
     if res.returncode != 0 or not os.path.isfile(out_exe):
         raise SystemExit("!! 编译 LiteClean.exe 失败")

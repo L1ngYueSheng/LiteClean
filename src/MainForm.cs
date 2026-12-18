@@ -85,7 +85,9 @@ namespace LiteClean
             MinimumSize = new Size(900, 560);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(247, 249, 252);
-            Icon = IconFactory.CreateAppIcon(32);
+            ShowIcon = true;
+            ShowInTaskbar = true;
+            Icon = IconFactory.GetWindowIcon();
 
             BuildLayout();
             ReloadRules();
@@ -593,9 +595,11 @@ namespace LiteClean
         {
             try
             {
-                Process proc = Process.GetCurrentProcess();
-                proc.Refresh();
-                _lblMemory.Text = "当前内存占用: " + ConfigStore.FormatBytes(proc.WorkingSet64);
+                using (Process proc = Process.GetCurrentProcess())
+                {
+                    proc.Refresh();
+                    _lblMemory.Text = "当前内存占用: " + ConfigStore.FormatBytes(proc.WorkingSet64);
+                }
             }
             catch
             {
@@ -717,38 +721,66 @@ namespace LiteClean
         private void StartScanAsync(IList<CacheRule> targets)
         {
             SetBusy(true);
+            if (_cts != null)
+            {
+                _cts.Dispose();
+            }
             _cts = new CancellationTokenSource();
             CancellationToken ct = _cts.Token;
-            List<CacheRule> snapshot = new List<CacheRule>(targets);
-            List<string> exclusions = new List<string>(_config.ExclusionPaths);
+            List<CacheRule> snapshot;
+            List<string> exclusions;
+            lock (ConfigStore.SyncLock)
+            {
+                snapshot = new List<CacheRule>(targets);
+                exclusions = new List<string>(_config.ExclusionPaths);
+            }
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                Dictionary<string, ScanResult> results = CacheEngine.ScanRules(
-                    snapshot,
-                    exclusions,
-                    0,
-                    ct,
-                    delegate(int idx, int total, string msg)
-                    {
-                        SafeInvoke(delegate
+                Dictionary<string, ScanResult> results = null;
+                string errMsg = null;
+                try
+                {
+                    results = CacheEngine.ScanRules(
+                        snapshot,
+                        exclusions,
+                        0,
+                        ct,
+                        delegate(int idx, int total, string msg)
                         {
-                            _progressBar.Maximum = Math.Max(1, total);
-                            _progressBar.Value = Math.Min(total, idx);
-                            _lblStatus.Text = msg;
-                        });
-                    }
-                );
+                            SafeInvoke(delegate
+                            {
+                                _progressBar.Maximum = Math.Max(1, total);
+                                _progressBar.Value = Math.Min(total, idx);
+                                _lblStatus.Text = msg;
+                            });
+                        }
+                    );
+                }
+                catch (Exception ex)
+                {
+                    errMsg = ex.Message;
+                }
 
                 SafeInvoke(delegate
                 {
-                    foreach (KeyValuePair<string, ScanResult> kv in results)
+                    if (results != null)
                     {
-                        _scanCache[kv.Key] = kv.Value;
+                        foreach (KeyValuePair<string, ScanResult> kv in results)
+                        {
+                            _scanCache[kv.Key] = kv.Value;
+                        }
+                        PopulateRuleList();
                     }
-                    PopulateRuleList();
                     _progressBar.Value = _progressBar.Maximum;
-                    _lblStatus.Text = ct.IsCancellationRequested ? "扫描已取消。" : "扫描完成，请确认勾选项后点击「立即清理」。";
+                    if (!string.IsNullOrEmpty(errMsg))
+                    {
+                        _lblStatus.Text = "扫描出错：" + errMsg;
+                    }
+                    else
+                    {
+                        _lblStatus.Text = ct.IsCancellationRequested ? "扫描已取消。" : "扫描完成，请确认勾选项后点击「立即清理」。";
+                    }
                     SetBusy(false);
                     _appContext.TrimMemory();
                     UpdateMemoryAndAdminBanner();
@@ -774,66 +806,121 @@ namespace LiteClean
 
         private void StartCleanAsync(List<CacheRule> targets, string scopeLabel)
         {
+            if (!_appContext.TryBeginClean())
+            {
+                MessageBox.Show(this, "后台正在执行清理任务，请稍候再试。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             SetBusy(true);
+            if (_cts != null)
+            {
+                _cts.Dispose();
+            }
             _cts = new CancellationTokenSource();
             CancellationToken ct = _cts.Token;
-            bool useRecycleBin = _config.UseRecycleBinForFiles;
-            List<string> exclusions = new List<string>(_config.ExclusionPaths);
+            bool useRecycleBin;
+            List<string> exclusions;
+            lock (ConfigStore.SyncLock)
+            {
+                useRecycleBin = _config.UseRecycleBinForFiles;
+                exclusions = new List<string>(_config.ExclusionPaths);
+            }
 
             ThreadPool.QueueUserWorkItem(delegate
             {
-                CleanSummary summary = CacheEngine.CleanRules(
-                    targets,
-                    exclusions,
-                    useRecycleBin,
-                    0,
-                    ct,
-                    delegate(int idx, int total, string msg)
-                    {
-                        SafeInvoke(delegate
+                CleanSummary summary = null;
+                Dictionary<string, ScanResult> afterScan = null;
+                string errMsg = null;
+                try
+                {
+                    summary = CacheEngine.CleanRules(
+                        targets,
+                        exclusions,
+                        useRecycleBin,
+                        0,
+                        ct,
+                        delegate(int idx, int total, string msg)
                         {
-                            _progressBar.Maximum = Math.Max(1, total);
-                            _progressBar.Value = Math.Min(total, idx);
-                            _lblStatus.Text = msg;
-                        });
-                    }
-                );
+                            SafeInvoke(delegate
+                            {
+                                _progressBar.Maximum = Math.Max(1, total);
+                                _progressBar.Value = Math.Min(total, idx);
+                                _lblStatus.Text = msg;
+                            });
+                        }
+                    );
 
-                // Rescan cleaned targets so UI shows accurate remaining state
-                Dictionary<string, ScanResult> afterScan = CacheEngine.ScanRules(targets, exclusions, 0, ct, null);
+                    if (!ct.IsCancellationRequested)
+                    {
+                        afterScan = CacheEngine.ScanRules(targets, exclusions, 0, ct, null);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    errMsg = ex.Message;
+                }
+                finally
+                {
+                    _appContext.EndClean();
+                }
 
                 SafeInvoke(delegate
                 {
-                    foreach (KeyValuePair<string, ScanResult> kv in afterScan)
+                    if (afterScan != null)
                     {
-                        _scanCache[kv.Key] = kv.Value;
+                        foreach (KeyValuePair<string, ScanResult> kv in afterScan)
+                        {
+                            _scanCache[kv.Key] = kv.Value;
+                        }
                     }
 
-                    CleanHistoryItem hist = new CleanHistoryItem();
-                    hist.TimeText = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                    hist.Trigger = "手动";
-                    hist.Scope = scopeLabel;
-                    hist.FreedBytes = summary.TotalFreedBytes;
-                    hist.DeletedFiles = summary.TotalDeletedFiles;
-                    hist.SkippedFiles = summary.TotalSkippedFiles;
-                    ConfigStore.AppendHistory(_config, hist);
-                    ConfigStore.Save(_config);
+                    if (summary != null)
+                    {
+                        CleanHistoryItem hist = new CleanHistoryItem();
+                        hist.TimeText = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                        hist.Trigger = "手动";
+                        hist.Scope = scopeLabel;
+                        hist.FreedBytes = summary.TotalFreedBytes;
+                        hist.DeletedFiles = summary.TotalDeletedFiles;
+                        hist.SkippedFiles = summary.TotalSkippedFiles;
+                        ConfigStore.AppendHistory(_config, hist);
+                        ConfigStore.Save(_config);
+                    }
 
                     PopulateRuleList();
                     _progressBar.Value = _progressBar.Maximum;
-                    string statusMsg = string.Format(
-                        "清理完成: 释放 {0}，删除 {1} 个文件，跳过占用 {2} 个，耗时 {3:0.0} 秒。",
-                        ConfigStore.FormatBytes(summary.TotalFreedBytes),
-                        summary.TotalDeletedFiles,
-                        summary.TotalSkippedFiles,
-                        summary.ElapsedMs / 1000.0
-                    );
+                    string statusMsg;
+                    if (!string.IsNullOrEmpty(errMsg))
+                    {
+                        statusMsg = "清理失败：" + errMsg;
+                    }
+                    else if (ct.IsCancellationRequested)
+                    {
+                        statusMsg = summary != null
+                            ? string.Format("清理已取消：已释放 {0}，删除 {1} 个文件。", ConfigStore.FormatBytes(summary.TotalFreedBytes), summary.TotalDeletedFiles)
+                            : "清理已取消。";
+                    }
+                    else if (summary != null)
+                    {
+                        statusMsg = string.Format(
+                            "清理完成: 释放 {0}，删除 {1} 个文件，跳过占用 {2} 个，耗时 {3:0.0} 秒。",
+                            ConfigStore.FormatBytes(summary.TotalFreedBytes),
+                            summary.TotalDeletedFiles,
+                            summary.TotalSkippedFiles,
+                            summary.ElapsedMs / 1000.0
+                        );
+                    }
+                    else
+                    {
+                        statusMsg = "清理已结束。";
+                    }
                     _lblStatus.Text = statusMsg;
                     SetBusy(false);
                     _appContext.TrimMemory();
                     UpdateMemoryAndAdminBanner();
 
-                    if (_config.ShowTrayNotifications)
+                    if (string.IsNullOrEmpty(errMsg) && !ct.IsCancellationRequested && _config.ShowTrayNotifications)
                     {
                         _appContext.ShowBalloon("LiteClean 清理完成", statusMsg);
                     }
@@ -1077,13 +1164,20 @@ namespace LiteClean
 
         private void SafeInvoke(Action action)
         {
-            if (IsDisposed || !IsHandleCreated)
+            if (IsDisposed || Disposing || !IsHandleCreated)
             {
                 return;
             }
             try
             {
-                BeginInvoke(action);
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (IsDisposed || Disposing)
+                    {
+                        return;
+                    }
+                    action();
+                });
             }
             catch
             {
@@ -1107,7 +1201,7 @@ namespace LiteClean
             if (e.CloseReason == CloseReason.UserClosing && !_config.CloseToTray)
             {
                 base.OnFormClosing(e);
-                _appContext.ExitApplication();
+                _appContext.ExitApplication(true);
                 return;
             }
 

@@ -12,6 +12,14 @@ if ($srcFiles.Count -eq 0) {
     exit 1
 }
 
+$icoPath = Join-Path $PSScriptRoot "assets\app.ico"
+$genScript = Join-Path $PSScriptRoot "tools\generate_icon.ps1"
+if (-not (Test-Path $icoPath)) {
+    if (Test-Path $genScript) {
+        & $genScript
+    }
+}
+
 $outExe = Join-Path $PSScriptRoot "LiteClean.exe"
 
 $argsList = @(
@@ -27,7 +35,11 @@ $argsList = @(
     "/r:System.Drawing.dll",
     "/r:System.Windows.Forms.dll",
     "/out:$outExe"
-) + $srcFiles
+)
+if (Test-Path $icoPath) {
+    $argsList += "/win32icon:$icoPath"
+}
+$argsList += $srcFiles
 
 Write-Host "Compiling LiteClean.exe..."
 & $cscPath @argsList

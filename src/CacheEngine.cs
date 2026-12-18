@@ -63,14 +63,14 @@ namespace LiteClean
 
             if (rule.Kind == RuleKind.RecycleBin)
             {
-                NativeMethods.SHQUERYRBINFO info = new NativeMethods.SHQUERYRBINFO();
-                info.cbSize = Marshal.SizeOf(typeof(NativeMethods.SHQUERYRBINFO));
-                int hr = NativeMethods.SHQueryRecycleBinW(null, ref info);
+                long totalSize;
+                int numItems;
+                int hr = NativeMethods.QueryRecycleBin(out totalSize, out numItems);
                 if (hr == 0)
                 {
                     sr.Detected = true;
-                    sr.TotalBytes = info.i64Size > 0 ? info.i64Size : 0;
-                    sr.FileCount = info.i64NumItems > int.MaxValue ? int.MaxValue : (int)Math.Max(0, info.i64NumItems);
+                    sr.TotalBytes = totalSize;
+                    sr.FileCount = numItems;
                 }
                 else
                 {
@@ -104,6 +104,12 @@ namespace LiteClean
                 if (ConfigStore.IsDangerousPath(root))
                 {
                     sr.ErrorMessage = "已拦截高危系统路径";
+                    continue;
+                }
+
+                if (HasReparsePointInPath(root))
+                {
+                    sr.ErrorMessage = "已跳过符号链接/联接点路径";
                     continue;
                 }
 
@@ -193,15 +199,9 @@ namespace LiteClean
             {
                 try
                 {
-                    NativeMethods.SHQUERYRBINFO before = new NativeMethods.SHQUERYRBINFO();
-                    before.cbSize = Marshal.SizeOf(typeof(NativeMethods.SHQUERYRBINFO));
                     long beforeSize = 0;
                     int beforeCount = 0;
-                    if (NativeMethods.SHQueryRecycleBinW(null, ref before) == 0)
-                    {
-                        beforeSize = Math.Max(0, before.i64Size);
-                        beforeCount = before.i64NumItems > int.MaxValue ? int.MaxValue : (int)Math.Max(0, before.i64NumItems);
-                    }
+                    NativeMethods.QueryRecycleBin(out beforeSize, out beforeCount);
 
                     if (beforeCount > 0 || beforeSize > 0)
                     {
@@ -211,8 +211,18 @@ namespace LiteClean
                         int hr = NativeMethods.SHEmptyRecycleBinW(IntPtr.Zero, null, flags);
                         if (hr == 0 || hr == -2147418113)
                         {
-                            cr.FreedBytes = beforeSize;
-                            cr.DeletedFiles = beforeCount;
+                            long afterSize = 0;
+                            int afterCount = 0;
+                            if (NativeMethods.QueryRecycleBin(out afterSize, out afterCount) == 0)
+                            {
+                                cr.FreedBytes = Math.Max(0L, beforeSize - afterSize);
+                                cr.DeletedFiles = Math.Max(0, beforeCount - afterCount);
+                            }
+                            else if (hr == 0)
+                            {
+                                cr.FreedBytes = beforeSize;
+                                cr.DeletedFiles = beforeCount;
+                            }
                         }
                         else
                         {
@@ -252,6 +262,12 @@ namespace LiteClean
                 if (ConfigStore.IsDangerousPath(root))
                 {
                     cr.ErrorMessage = "已阻止高危路径清理";
+                    continue;
+                }
+
+                if (HasReparsePointInPath(root))
+                {
+                    cr.ErrorMessage = "已跳过符号链接/联接点路径";
                     continue;
                 }
 
@@ -495,9 +511,14 @@ namespace LiteClean
                 }
                 try
                 {
-                    if (Directory.Exists(subDir) && IsDirectoryEmpty(subDir))
+                    string longSub = ToLongPath(subDir);
+                    int subAttr = NativeMethods.GetFileAttributesW(longSub);
+                    if (subAttr != NativeMethods.INVALID_FILE_ATTRIBUTES &&
+                        (subAttr & NativeMethods.FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+                        (subAttr & NativeMethods.FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+                        IsDirectoryEmpty(subDir))
                     {
-                        Directory.Delete(subDir, false);
+                        NativeMethods.RemoveDirectoryW(longSub);
                     }
                 }
                 catch
@@ -513,29 +534,82 @@ namespace LiteClean
             {
                 if (useRecycleBin)
                 {
-                    NativeMethods.SHFILEOPSTRUCTW op = new NativeMethods.SHFILEOPSTRUCTW();
-                    op.wFunc = NativeMethods.FO_DELETE;
-                    op.pFrom = fullPath + "\0\0";
-                    op.fFlags = NativeMethods.FOF_ALLOWUNDO |
-                                NativeMethods.FOF_NOCONFIRMATION |
-                                NativeMethods.FOF_NOERRORUI |
-                                NativeMethods.FOF_SILENT;
-                    int ret = NativeMethods.SHFileOperationW(ref op);
-                    return ret == 0 && !op.fAnyOperationsAborted && !File.Exists(fullPath);
+                    return NativeMethods.MoveFileToRecycleBin(fullPath);
                 }
 
-                if (isReadOnly)
+                string winPath = ToLongPath(fullPath);
+                int attrs = NativeMethods.GetFileAttributesW(winPath);
+                if (attrs == NativeMethods.INVALID_FILE_ATTRIBUTES)
                 {
-                    FileAttributes attrs = File.GetAttributes(fullPath);
-                    File.SetAttributes(fullPath, attrs & ~FileAttributes.ReadOnly);
+                    return false;
                 }
-                File.Delete(fullPath);
-                return true;
+                if ((attrs & NativeMethods.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                {
+                    return false;
+                }
+                if (isReadOnly || (attrs & NativeMethods.FILE_ATTRIBUTE_READONLY) != 0)
+                {
+                    NativeMethods.SetFileAttributesW(winPath, attrs & ~NativeMethods.FILE_ATTRIBUTE_READONLY);
+                }
+                return NativeMethods.DeleteFileW(winPath);
             }
             catch
             {
                 return false;
             }
+        }
+
+        private static string ToLongPath(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                return path;
+            }
+            if (path.Length >= 240)
+            {
+                if (path.StartsWith(@"\\", StringComparison.Ordinal))
+                {
+                    return @"\\?\UNC\" + path.Substring(2);
+                }
+                return @"\\?\" + path;
+            }
+            return path;
+        }
+
+        private static bool HasReparsePointInPath(string normalizedPath)
+        {
+            if (string.IsNullOrEmpty(normalizedPath))
+            {
+                return true;
+            }
+            try
+            {
+                string current = normalizedPath.TrimEnd('\\');
+                string root = (Path.GetPathRoot(current) ?? string.Empty).TrimEnd('\\');
+                while (!string.IsNullOrEmpty(current) && !string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
+                {
+                    int attr = NativeMethods.GetFileAttributesW(ToLongPath(current));
+                    if (attr == NativeMethods.INVALID_FILE_ATTRIBUTES)
+                    {
+                        return false;
+                    }
+                    if ((attr & NativeMethods.FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                    {
+                        return true;
+                    }
+                    string parent = Path.GetDirectoryName(current);
+                    if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+                    current = parent.TrimEnd('\\');
+                }
+            }
+            catch
+            {
+                return true;
+            }
+            return false;
         }
 
         private static bool IsDirectoryEmpty(string dir)
@@ -591,8 +665,31 @@ namespace LiteClean
         {
             try
             {
+                if (string.IsNullOrEmpty(rawPath))
+                {
+                    return string.Empty;
+                }
                 string expanded = Environment.ExpandEnvironmentVariables(rawPath.Trim());
-                return Path.GetFullPath(expanded).TrimEnd('\\');
+                if (expanded.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                    expanded.StartsWith(@"\\.\", StringComparison.Ordinal))
+                {
+                    return string.Empty;
+                }
+                bool isUnc = expanded.StartsWith(@"\\", StringComparison.Ordinal);
+                bool isDriveAbs = expanded.Length >= 3 &&
+                    char.IsLetter(expanded[0]) &&
+                    expanded[1] == ':' &&
+                    (expanded[2] == '\\' || expanded[2] == '/');
+                if (!isUnc && !isDriveAbs)
+                {
+                    return string.Empty;
+                }
+                string norm = Path.GetFullPath(expanded).TrimEnd('\\', '/');
+                if (norm.Length == 2 && norm[1] == ':')
+                {
+                    norm += "\\";
+                }
+                return norm;
             }
             catch
             {
